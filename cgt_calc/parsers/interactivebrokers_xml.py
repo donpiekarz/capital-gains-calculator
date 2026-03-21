@@ -80,6 +80,11 @@ def _normalized_symbol(symbol: str | None) -> str | None:
     return symbol or None
 
 
+def _element_xml(element: Element) -> str:
+    """Serialize an XML element for actionable parse errors."""
+    return ET.tostring(element, encoding="unicode").strip()
+
+
 def _trade_action_from_buy_sell(value: str, file_path: Path) -> ActionType:
     """Translate IBKR buy/sell values into internal action types."""
     if value == "BUY":
@@ -188,9 +193,26 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
         )
         transfers = statement.findall("./Transfers/Transfer")
         if transfers:
-            LOGGER.info(
-                "Ignoring %d Interactive Brokers XML transfer entries without dates",
-                len(transfers),
+            unidentified_transfers = [
+                element
+                for element in transfers
+                if not any(
+                    _optional_attr(element, attr_name)
+                    for attr_name in ("symbol", "isin", "date", "reportDate", "tradeDate")
+                )
+            ]
+            if unidentified_transfers:
+                failed_row = _element_xml(unidentified_transfers[0])
+                raise ParsingError(
+                    file_path,
+                    "Interactive Brokers XML transfer entries are present but "
+                    "cannot be identified because they do not include symbol, "
+                    "ISIN, or date fields. Failed row:\n"
+                    f"{failed_row}",
+                )
+            raise ParsingError(
+                file_path,
+                "Interactive Brokers XML transfer entries are not supported yet",
             )
 
         transactions.sort(key=_transaction_sort_key)

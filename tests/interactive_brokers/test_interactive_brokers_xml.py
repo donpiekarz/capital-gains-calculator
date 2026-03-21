@@ -10,7 +10,7 @@ import pytest
 
 from cgt_calc.currency_converter import CurrencyConverter
 from cgt_calc.current_price_fetcher import CurrentPriceFetcher
-from cgt_calc.exceptions import InvalidTransactionError
+from cgt_calc.exceptions import InvalidTransactionError, ParsingError
 from cgt_calc.isin_converter import IsinConverter
 from cgt_calc.main import CapitalGainsCalculator
 from cgt_calc.model import ActionType
@@ -170,6 +170,50 @@ def test_dividend_without_pay_date_falls_back_to_report_date(tmp_path: Path) -> 
     assert transactions[1].date == date(2021, 5, 7)
     assert transactions[1].action == ActionType.DIVIDEND_TAX
     assert transactions[1].amount == Decimal("-0.33")
+
+
+def test_transfer_rows_without_identifiers_raise_error(tmp_path: Path) -> None:
+    """IBKR XML transfer rows without symbol/date fields should fail fast."""
+    xml_file = tmp_path / "unidentified-transfers.xml"
+    xml_file.write_text(
+        """
+<FlexQueryResponse queryName="Trades" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement
+      accountId="U3452251"
+      fromDate="2025-01-01"
+      toDate="2025-12-31"
+      period=""
+      whenGenerated="2026-03-21;114531"
+    >
+      <Transfers>
+        <Transfer
+          currency="PLN"
+          fxRateToBase="0.1966"
+          company="--"
+          account="29 2490 1015 0000 0000 0018 9895"
+          accountName=""
+          deliveringBroker="0000"
+          quantity="3900"
+          transferPrice="0"
+          positionAmount="6009.9"
+          positionAmountInBase="1181.54634"
+        />
+      </Transfers>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ParsingError,
+        match="transfer entries are present but cannot be identified",
+    ) as exc_info:
+        InteractiveBrokersXMLParser().load_from_file(xml_file)
+    assert '<Transfer currency="PLN"' in str(exc_info.value)
+    assert 'quantity="3900"' in str(exc_info.value)
 
 
 def test_trade_cancel_rebook_keeps_replacement_transaction(tmp_path: Path) -> None:
@@ -897,6 +941,12 @@ def test_real_trades_xml_smoke() -> None:
     xml_file = Path("Trades.xml")
     if not xml_file.is_file():
         pytest.skip("Local Trades.xml sample is not available in this workspace")
+
+    xml_text = xml_file.read_text(encoding="utf-8")
+    if "<Transfers>" in xml_text:
+        with pytest.raises(ParsingError, match="transfer entries"):
+            InteractiveBrokersXMLParser().load_from_file(xml_file)
+        return
 
     transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
 

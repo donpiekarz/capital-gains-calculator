@@ -289,18 +289,6 @@
           actionID="div-2"
         />
       </ChangeInDividendAccruals>
-      <Transfers>
-        <Transfer
-          currency="USD"
-          fxRateToBase="0.82"
-          company="--"
-          account="FOP"
-          quantity="100"
-          transferPrice="0"
-          positionAmount="1000"
-          positionAmountInBase="820"
-        />
-      </Transfers>
     </FlexStatement>
   </FlexStatements>
 </FlexQueryResponse>
