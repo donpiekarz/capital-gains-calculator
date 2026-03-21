@@ -222,6 +222,11 @@ def test_output_options_refuse_a_dash(
     ("option", "attr", "filename"),
     [
         ("--freetrade-file", "freetrade_file", "freetrade.csv"),
+        (
+            "--interactive-brokers-xml-file",
+            "interactive_brokers_xml_file",
+            "interactive_brokers.xml",
+        ),
         ("--raw-file", "raw_file", "raw.csv"),
         ("--schwab-file", "schwab_file", "schwab.csv"),
         ("--schwab-award-file", "schwab_award_file", "schwab_award.csv"),
@@ -250,6 +255,7 @@ def test_broker_file_arguments_accept_existing_path(
     ("option", "attr"),
     [
         ("--freetrade-file", "freetrade_file"),
+        ("--interactive-brokers-xml-file", "interactive_brokers_xml_file"),
         ("--raw-file", "raw_file"),
         ("--schwab-file", "schwab_file"),
         ("--schwab-award-file", "schwab_award_file"),

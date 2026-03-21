@@ -15,6 +15,7 @@ from cgt_calc.parsers.eri.raw import ERIRawParser
 from cgt_calc.parsers.freetrade import FreetradeParser
 from cgt_calc.parsers.hl import HargreavesLansdownParser
 from cgt_calc.parsers.interactive_brokers import InteractiveBrokersParser
+from cgt_calc.parsers.interactivebrokers_xml import InteractiveBrokersXMLParser
 from cgt_calc.parsers.mssb import MSSBParser
 from cgt_calc.parsers.raw import RawParser
 from cgt_calc.parsers.recognise import recognise_inputs
@@ -141,6 +142,9 @@ class BrokerRegistry:
         Trading212Parser,
         VanguardParser,
         RawParser,
+        InteractiveBrokersParser,
+        InteractiveBrokersXMLParser,
+        # Add new brokers here
     ]
 
     @staticmethod
