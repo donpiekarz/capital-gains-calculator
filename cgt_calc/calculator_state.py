@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
     from .model import (
         AcquisitionLog,
+        BrokerTransaction,
         CalculationEntry,
         CalculationLog,
         CurrencyCode,
@@ -49,6 +50,10 @@ class PreparedHistory:
     # reconstructing them from a total (see `DayAcquisitions`).
     acquisition_list: AcquisitionLog = field(default_factory=dict)
     disposal_list: HmrcTransactionLog = field(default_factory=dict)
+    # Cash-free corporate exchanges, replayed against the real GBP pool.
+    reorganization_list: dict[dt.date, list[BrokerTransaction]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
     # Grants of written options, by date and contract name. Kept apart from
     # disposal_list: a grant disposes of the option the grant creates, not of
     # units of a holding, so it has no pool to draw a cost from.

@@ -995,14 +995,21 @@ class TransactionIngester:
         quantity = transaction.quantity
         available = self._available_units(symbol, transaction.date)
         if available is None:
+            detail = self._nothing_held(
+                "sell {}",
+                symbol,
+                transaction,
+                self._covered_lower_down(symbol, transaction, Decimal(0)),
+            )
+            if transaction.broker_cost is not None:
+                detail += (
+                    " The input may be missing the opening trade "
+                    f"(broker-reported disposal cost basis was "
+                    f"{transaction.broker_cost} {transaction.currency})."
+                )
             raise InvalidTransactionError(
                 transaction,
-                self._nothing_held(
-                    "sell {}",
-                    symbol,
-                    transaction,
-                    self._covered_lower_down(symbol, transaction, Decimal(0)),
-                ),
+                detail,
             )
         if quantity is None or quantity <= 0:
             raise QuantityNotPositiveError(transaction)
@@ -1061,6 +1068,38 @@ class TransactionIngester:
             + capital_fee_adjustment,
         )
         self.history.sale_days.add((transaction.date, symbol))
+
+    def add_reorganization(self, transaction: BrokerTransaction) -> None:
+        """Move the first-pass holding without recording a cash flow or purchase."""
+        destination = get_symbol_or_fail(transaction)
+        quantity = get_quantity_or_fail(transaction)
+        source = transaction.source_symbol
+        source_quantity = transaction.source_quantity
+        if quantity <= 0 or not quantity.is_finite():
+            raise QuantityNotPositiveError(transaction)
+        if (
+            source is None
+            or source_quantity is None
+            or not source_quantity.is_finite()
+            or source_quantity <= 0
+        ):
+            raise InvalidTransactionError(
+                transaction,
+                "Reorganization is missing a positive source quantity or symbol",
+            )
+        position = self.run.portfolio.get(source)
+        if position is None or position.quantity < source_quantity:
+            raise InvalidTransactionError(
+                transaction, f"Tried to reorganize more {source} than is held"
+            )
+        amount = self._provisional_cost(source, source_quantity)
+        self.run.portfolio[source] -= Position(source_quantity, amount)
+        self._drop_empty_holding(source)
+        self.run.portfolio[destination] += Position(quantity, amount)
+        self.history.holding_sources[destination] |= self.history.holding_sources.get(
+            source, set()
+        )
+        self.history.reorganization_list[transaction.date].append(transaction)
 
     def _capital_adjustments_gbp(
         self, transaction: BrokerTransaction
@@ -1967,6 +2006,9 @@ class TransactionIngester:
         The value of an asset received as income is both the income and its
         cost.
         """
+        if transaction.action is ActionType.REORGANIZATION:
+            self.add_reorganization(transaction)
+            return
         self.add_acquisition(transaction)
         if transaction.action is not ActionType.REWARD:
             return
@@ -2105,6 +2147,7 @@ class TransactionIngester:
                 # Shares arriving from a spouse: a cost, but no cash paid.
                 ActionType.TRANSFER_FROM_SPOUSE,
                 ActionType.REWARD,
+                ActionType.REORGANIZATION,
             }:
                 self._acquire_without_cash(transaction, misc_incomes)
             elif transaction.action is ActionType.STOCK_SPLIT:

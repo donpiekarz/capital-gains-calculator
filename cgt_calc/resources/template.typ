@@ -252,6 +252,10 @@
   ]
 ] else if event.kind == "rename" [
   #heading(level: 3)[#event.symbol was renamed to #event.renamed_to#if event.has_units [: #event.quantity units with pool cost £#event.cost transferred]]
+] else if event.kind == "reorganization" [
+  #heading(level: 3)[Share exchange: #event.symbol to #event.renamed_to]
+  #event.quantity units of #event.symbol surrendered, carrying £#event.cost of pooled cost.
+  The resulting #event.renamed_to pool holds #event.pool_quantity units with cost £#event.pool_cost.
 ] else if event.kind == "split" [
   #event-heading([Share reorganisation:], [#event.split.day_open_quantity units of #event.symbol restated as #event.split.scaled_day_open_quantity (ratio #event.split.ratio_description)])
   Neither a disposal nor an acquisition: the new holding is the same asset, held from the same dates, with the same pooled cost (TCGA 1992 s127).

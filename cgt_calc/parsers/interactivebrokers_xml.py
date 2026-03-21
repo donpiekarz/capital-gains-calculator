@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING
 
 from defusedxml import ElementTree as ET
 
-from cgt_calc.const import TICKER_RENAMES
 from cgt_calc.exceptions import ParsingError
 from cgt_calc.model import ActionType, BrokerTransaction
 
@@ -28,6 +27,9 @@ _SUPPORTED_TRADE_TYPES = {"ExchTrade", "BookTrade", "FracShare"}
 _TRADE_CANCEL_TYPE = "TradeCancel"
 _DIVIDEND_POST_CODE = "Po"
 _CASH_ASSET_CATEGORY = "CASH"
+_OPTION_ASSET_CATEGORY = "OPT"
+_SUPPORTED_CORPORATE_ACTION_TYPES = {"TO", "TC"}
+_CORPORATE_ACTION_GROUP_SIZE = 2
 
 
 def _require_attr(element: Element, name: str, file_path: Path) -> str:
@@ -74,10 +76,8 @@ def _parse_decimal(
 
 
 def _normalized_symbol(symbol: str | None) -> str | None:
-    """Normalize ticker aliases used internally by the calculator."""
-    if not symbol:
-        return None
-    return TICKER_RENAMES.get(symbol, symbol)
+    """Read a ticker; the shared loader applies dated ticker renames."""
+    return symbol or None
 
 
 def _trade_action_from_buy_sell(value: str, file_path: Path) -> ActionType:
@@ -104,12 +104,48 @@ def _dividend_date(element: Element, file_path: Path) -> datetime.date:
     return _parse_date(raw_date, file_path, element, "payDate/reportDate/date")
 
 
+def _transaction_sort_key(
+    transaction: BrokerTransaction,
+) -> tuple[datetime.date, int, str]:
+    """Sort transactions so cash funding/acquisitions happen before disposals."""
+    action_priority = {
+        ActionType.TRANSFER: 0,
+        ActionType.REORGANIZATION: 1,
+        ActionType.BUY: 2,
+        ActionType.STOCK_ACTIVITY: 2,
+        ActionType.SPIN_OFF: 2,
+        ActionType.STOCK_SPLIT: 2,
+        ActionType.REINVEST_SHARES: 2,
+        ActionType.SELL: 3,
+        ActionType.CASH_MERGER: 3,
+        ActionType.FULL_REDEMPTION: 3,
+        ActionType.FEE: 4,
+        ActionType.DIVIDEND: 4,
+        ActionType.DIVIDEND_TAX: 4,
+        ActionType.INTEREST: 4,
+    }
+    return (
+        transaction.date,
+        action_priority.get(transaction.action, 5),
+        transaction.description,
+    )
+
+
+class InteractiveBrokersXMLTransaction(BrokerTransaction):
+    """A Flex row whose ISIN identifies its exported ticker aliases."""
+
+
 class InteractiveBrokersXMLParser(BaseSingleFileParser):
     """Parser for Interactive Brokers Flex XML statements."""
 
     arg_name = "interactive-brokers-xml"
     pretty_name = "Interactive Brokers"
     format_name = "XML"
+
+    @classmethod
+    def recognise(cls, text: str, file_path: Path) -> list[str]:  # noqa: ARG003
+        """Recognise a Flex statement without treating other XML as IBKR data."""
+        return [cls.arg_name] if "<FlexQueryResponse" in text else []
 
     @classmethod
     def read_transactions(
@@ -144,13 +180,12 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 file_path,
             )
         )
-
-        corporate_actions = statement.findall("./CorporateActions/CorporateAction")
-        if corporate_actions:
-            LOGGER.info(
-                "Ignoring %d Interactive Brokers XML corporate action entries",
-                len(corporate_actions),
+        transactions.extend(
+            cls._read_corporate_action_transactions(
+                statement.findall("./CorporateActions/CorporateAction"),
+                file_path,
             )
+        )
         transfers = statement.findall("./Transfers/Transfer")
         if transfers:
             LOGGER.info(
@@ -158,7 +193,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 len(transfers),
             )
 
-        transactions.sort(key=lambda txn: txn.date)
+        transactions.sort(key=_transaction_sort_key)
         return transactions
 
     @classmethod
@@ -168,13 +203,20 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
         file_path: Path,
     ) -> list[BrokerTransaction]:
         """Parse trade transactions from the Trades section."""
-        cancelled_trade_ids = {
-            orig_trade_id
-            for element in trade_elements
-            if element.attrib.get("transactionType") == _TRADE_CANCEL_TYPE
-            for orig_trade_id in [element.attrib.get("origTradeID", "")]
-            if orig_trade_id
-        }
+        cancelled_transaction_ids: set[str] = set()
+        cancelled_trade_id_counts: defaultdict[str, int] = defaultdict(int)
+        for element in trade_elements:
+            if element.attrib.get("transactionType") != _TRADE_CANCEL_TYPE:
+                continue
+
+            orig_transaction_id = element.attrib.get("origTransactionID", "")
+            if orig_transaction_id and orig_transaction_id != "0":
+                cancelled_transaction_ids.add(orig_transaction_id)
+                continue
+
+            orig_trade_id = element.attrib.get("origTradeID", "")
+            if orig_trade_id:
+                cancelled_trade_id_counts[orig_trade_id] += 1
 
         transactions: list[BrokerTransaction] = []
         skipped_cash_trades = 0
@@ -190,7 +232,13 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                     file_path,
                     f"Unsupported trade transaction type: {transaction_type!r}",
                 )
-            if element.attrib.get("tradeID", "") in cancelled_trade_ids:
+            transaction_id = element.attrib.get("transactionID", "")
+            if transaction_id and transaction_id in cancelled_transaction_ids:
+                continue
+
+            trade_id = element.attrib.get("tradeID", "")
+            if trade_id and cancelled_trade_id_counts[trade_id] > 0:
+                cancelled_trade_id_counts[trade_id] -= 1
                 continue
 
             transactions.append(cls._trade_transaction_from_element(element, file_path))
@@ -203,11 +251,128 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
         return transactions
 
     @staticmethod
+    def _read_corporate_action_transactions(
+        action_elements: list[Element],
+        file_path: Path,
+    ) -> list[BrokerTransaction]:
+        """Parse corporate action pairs into non-taxable reorganizations."""
+        grouped: dict[str, list[Element]] = defaultdict(list)
+        for index, element in enumerate(action_elements):
+            key = element.attrib.get("actionID") or f"row-{index}"
+            grouped[key].append(element)
+
+        return [
+            InteractiveBrokersXMLParser._corporate_action_transaction_from_group(
+                group,
+                file_path,
+            )
+            for group in grouped.values()
+        ]
+
+    @staticmethod
+    def _corporate_action_transaction_from_group(
+        group: list[Element],
+        file_path: Path,
+    ) -> BrokerTransaction:
+        """Convert a two-row corporate action exchange into a reorganization."""
+        if len(group) != _CORPORATE_ACTION_GROUP_SIZE:
+            raise ParsingError(
+                file_path,
+                "Unsupported Interactive Brokers corporate action group size: "
+                f"{len(group)}",
+            )
+
+        action_types = {_require_attr(element, "type", file_path) for element in group}
+        unsupported_types = action_types - _SUPPORTED_CORPORATE_ACTION_TYPES
+        if unsupported_types:
+            raise ParsingError(
+                file_path,
+                "Unsupported Interactive Brokers corporate action type(s): "
+                f"{sorted(unsupported_types)}",
+            )
+
+        positive_rows = []
+        negative_rows = []
+        for element in group:
+            quantity = _parse_decimal(
+                _require_attr(element, "quantity", file_path),
+                file_path,
+                element,
+                "quantity",
+            )
+            if quantity > 0:
+                positive_rows.append((element, quantity))
+            elif quantity < 0:
+                negative_rows.append((element, -quantity))
+            else:
+                raise ParsingError(
+                    file_path,
+                    "Corporate action quantity cannot be zero",
+                )
+
+        if len(positive_rows) != 1 or len(negative_rows) != 1:
+            raise ParsingError(
+                file_path,
+                "Corporate action group must contain exactly one incoming and "
+                "one outgoing row",
+            )
+
+        destination_row, destination_quantity = positive_rows[0]
+        source_row, source_quantity = negative_rows[0]
+
+        for element in group:
+            amount = _parse_decimal(
+                _require_attr(element, "amount", file_path),
+                file_path,
+                element,
+                "amount",
+            )
+            proceeds = _parse_decimal(
+                _require_attr(element, "proceeds", file_path),
+                file_path,
+                element,
+                "proceeds",
+            )
+            if amount != 0 or proceeds != 0:
+                raise ParsingError(
+                    file_path,
+                    "Corporate action rows with cash consideration are not "
+                    "supported yet",
+                )
+
+        return InteractiveBrokersXMLTransaction(
+            date=_parse_date(
+                _require_attr(destination_row, "reportDate", file_path),
+                file_path,
+                destination_row,
+                "reportDate",
+            ),
+            action=ActionType.REORGANIZATION,
+            symbol=_normalized_symbol(_optional_attr(destination_row, "symbol")),
+            description=_require_attr(destination_row, "description", file_path),
+            quantity=destination_quantity,
+            price=None,
+            fees=Decimal(0),
+            amount=None,
+            currency=_require_attr(destination_row, "currency", file_path),
+            broker="Interactive Brokers",
+            isin=_optional_attr(destination_row, "isin"),
+            source_symbol=_normalized_symbol(_optional_attr(source_row, "symbol")),
+            source_quantity=source_quantity,
+            source_isin=_optional_attr(source_row, "isin"),
+        )
+
+    @staticmethod
     def _trade_transaction_from_element(
         element: Element,
         file_path: Path,
     ) -> BrokerTransaction:
         """Build a broker transaction from a <Trade> element."""
+        asset_category = _require_attr(element, "assetCategory", file_path)
+        action = _trade_action_from_buy_sell(
+            _require_attr(element, "buySell", file_path),
+            file_path,
+        )
         symbol = _normalized_symbol(_optional_attr(element, "symbol"))
         quantity = abs(
             _parse_decimal(
@@ -217,33 +382,62 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 "quantity",
             )
         )
-        fees = -_parse_decimal(
+        commission = _parse_decimal(
             _require_attr(element, "ibCommission", file_path),
             file_path,
             element,
             "ibCommission",
         )
+        taxes = Decimal(0)
+        taxes_raw = _optional_attr(element, "taxes")
+        if taxes_raw is not None:
+            taxes = _parse_decimal(
+                taxes_raw,
+                file_path,
+                element,
+                "taxes",
+            )
+        fees = -(commission + taxes)
+        price = _parse_decimal(
+            _require_attr(element, "tradePrice", file_path),
+            file_path,
+            element,
+            "tradePrice",
+        )
+        if asset_category == _OPTION_ASSET_CATEGORY:
+            multiplier_raw = _optional_attr(element, "multiplier")
+            if multiplier_raw is not None:
+                multiplier = _parse_decimal(
+                    multiplier_raw,
+                    file_path,
+                    element,
+                    "multiplier",
+                )
+                price *= multiplier
+        broker_cost = None
+        cost_raw = _optional_attr(element, "cost")
+        if cost_raw is not None:
+            broker_cost = abs(
+                _parse_decimal(
+                    cost_raw,
+                    file_path,
+                    element,
+                    "cost",
+                )
+            )
 
-        return BrokerTransaction(
+        return InteractiveBrokersXMLTransaction(
             date=_parse_date(
                 _require_attr(element, "tradeDate", file_path),
                 file_path,
                 element,
                 "tradeDate",
             ),
-            action=_trade_action_from_buy_sell(
-                _require_attr(element, "buySell", file_path),
-                file_path,
-            ),
+            action=action,
             symbol=symbol,
             description=_require_attr(element, "description", file_path),
             quantity=quantity,
-            price=_parse_decimal(
-                _require_attr(element, "tradePrice", file_path),
-                file_path,
-                element,
-                "tradePrice",
-            ),
+            price=price,
             fees=fees,
             amount=_parse_decimal(
                 _require_attr(element, "netCash", file_path),
@@ -254,6 +448,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
             currency=_require_attr(element, "currency", file_path),
             broker="Interactive Brokers",
             isin=_optional_attr(element, "isin"),
+            broker_cost=broker_cost,
         )
 
     @staticmethod
@@ -274,7 +469,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 continue
             interest_type = _require_attr(element, "interestType", file_path)
             transactions.append(
-                BrokerTransaction(
+                InteractiveBrokersXMLTransaction(
                     date=_parse_date(
                         _require_attr(element, "reportDate", file_path),
                         file_path,
@@ -341,7 +536,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
 
             if gross_amount != 0:
                 transactions.append(
-                    BrokerTransaction(
+                    InteractiveBrokersXMLTransaction(
                         date=pay_date,
                         action=ActionType.DIVIDEND,
                         symbol=symbol,
@@ -357,7 +552,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 )
             if tax_amount != 0:
                 transactions.append(
-                    BrokerTransaction(
+                    InteractiveBrokersXMLTransaction(
                         date=pay_date,
                         action=ActionType.DIVIDEND_TAX,
                         symbol=symbol,

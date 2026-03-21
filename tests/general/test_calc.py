@@ -6572,6 +6572,7 @@ def test_every_action_says_whether_it_may_come_before_6_april_2008() -> None:
         # Apportions cost in the same proportion across every part of the
         # old holding, so the pool comes out the same either way.
         ActionType.SPIN_OFF,
+        ActionType.REORGANIZATION,
         # Cash or income only.
         ActionType.ADJUSTMENT,
         ActionType.CAPITAL_GAIN,

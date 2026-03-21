@@ -433,6 +433,8 @@ class ActionType(Enum):
     # CRYPTO21200), which is also its cost (TCGA 1992 s17(1)(b)). No cash
     # moves.
     REWARD = 33
+    # A cash-free exchange of shares between two securities.
+    REORGANIZATION = 34
 
     @override
     def __str__(self) -> str:
@@ -554,6 +556,13 @@ class BrokerTransaction:
     fee_symbol: str | None = None
     fee_quantity: Decimal | None = None
 
+    # The security surrendered in a cash-free corporate action.
+    source_symbol: str | None = None
+    source_quantity: Decimal | None = None
+    source_isin: Isin | None = None
+    # Broker-reported disposal basis, for diagnostics rather than UK pooling.
+    broker_cost: Decimal | None = None
+
     @property
     def pool_quantity(self) -> Decimal | None:
         """The count to pool, in the units in force at the end of the day."""
@@ -569,6 +578,8 @@ class BrokerTransaction:
             self.currency = CurrencyCode(self.currency)  # type: ignore[unreachable]
         if self.isin is not None and not isinstance(self.isin, Isin):
             self.isin = Isin(self.isin)  # type: ignore[unreachable]
+        if self.source_isin is not None and not isinstance(self.source_isin, Isin):
+            self.source_isin = Isin(self.source_isin)  # type: ignore[unreachable]
         if any(not isinstance(key, CurrencyCode) for key in self.foreign_fees):
             # Keys that normalise to the same code are fees in one currency,
             # so they add up rather than overwrite each other.
@@ -666,6 +677,7 @@ class RuleType(Enum):
     STOCK_SPLIT = 12
     OPTION = 13
     MISC_INCOME = 14
+    REORGANIZATION = 15
 
 
 @dataclass
@@ -747,6 +759,7 @@ class CalculationEntry:
                 RuleType.MISC_INCOME,
                 RuleType.EXCESS_REPORTED_INCOME_DISTRIBUTION,
                 RuleType.RENAME,
+                RuleType.REORGANIZATION,
             }
         ):
             # An entry that states a gain has to add up. One that states none

@@ -43,6 +43,7 @@ class EventKind(StrEnum):
     SPIN_OFF = "spin_off"
     ERI = "eri"
     RENAME = "rename"
+    REORGANIZATION = "reorganization"
     SPLIT = "split"
     TRANSFER_TO_SPOUSE = "transfer_to_spouse"
     EXEMPT = "exempt"
@@ -230,6 +231,7 @@ _EVENT_PREFIXES: Final = (
     ("spin-off$", EventKind.SPIN_OFF),
     ("excess-reported-income$", EventKind.ERI),
     ("rename$", EventKind.RENAME),
+    ("reorganization$", EventKind.REORGANIZATION),
     ("split$", EventKind.SPLIT),
     ("transfer-to-spouse$", EventKind.TRANSFER_TO_SPOUSE),
     ("gift$", EventKind.GIFT_CONNECTED),
@@ -244,7 +246,9 @@ _DISPOSAL_KINDS: Final = frozenset(
 )
 _ACQUISITION_KINDS: Final = frozenset({EventKind.ACQUISITION, EventKind.MANAGEMENT_FEE})
 # Events the report states in prose alone, with no list of matching rules.
-_WITHOUT_LINES: Final = frozenset({EventKind.RENAME, EventKind.SPLIT})
+_WITHOUT_LINES: Final = frozenset(
+    {EventKind.RENAME, EventKind.SPLIT, EventKind.REORGANIZATION}
+)
 
 _UK_CURRENCY_CODE: Final = "GBP"
 
@@ -421,6 +425,16 @@ def _with_kind_fields(
     kind = event.kind
     if event.is_disposal or kind is EventKind.EXEMPT:
         return _with_disposal(event, entries, totals)
+    if kind is EventKind.REORGANIZATION:
+        return _with_pool_after(
+            replace(
+                event,
+                symbol=event.symbol.split("->", maxsplit=1)[0],
+                renamed_to=entries[0].renamed_to,
+                cost=round_decimal(entries[0].allowable_cost, 2),
+            ),
+            entries[0],
+        )
     if kind is EventKind.RENAME:
         return replace(
             event,

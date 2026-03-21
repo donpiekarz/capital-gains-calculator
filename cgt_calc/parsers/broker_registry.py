@@ -136,14 +136,13 @@ class BrokerRegistry:
         FreetradeParser,
         HargreavesLansdownParser,
         InteractiveBrokersParser,
+        InteractiveBrokersXMLParser,
         MSSBParser,
         RevolutParser,
         SharesightParser,
         Trading212Parser,
         VanguardParser,
         RawParser,
-        InteractiveBrokersParser,
-        InteractiveBrokersXMLParser,
         # Add new brokers here
     ]
 

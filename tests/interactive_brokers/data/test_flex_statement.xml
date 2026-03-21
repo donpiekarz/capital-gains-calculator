@@ -289,22 +289,6 @@
           actionID="div-2"
         />
       </ChangeInDividendAccruals>
-      <CorporateActions>
-        <CorporateAction
-          accountId="U3452251"
-          currency="USD"
-          fxRateToBase="0.81431"
-          symbol="CHNG"
-          description="Corporate action placeholder"
-          reportDate="2025-01-01"
-          dateTime="2025-01-01;120000"
-          quantity="1"
-          value="10"
-          proceeds="0"
-          amount="0"
-          type="TC"
-        />
-      </CorporateActions>
       <Transfers>
         <Transfer
           currency="USD"

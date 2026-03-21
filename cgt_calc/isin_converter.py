@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import resources
 import logging
 from pathlib import Path
@@ -36,6 +36,7 @@ from .exceptions import (
     without_file,
 )
 from .model import Isin
+from .parsers.interactivebrokers_xml import InteractiveBrokersXMLTransaction
 from .parsers.vanguard import VanguardTransaction
 from .resources import RESOURCES_PACKAGE
 from .stock_split_planning import KNOWN_TRADING212_SPLITS, isins_joined_at_known_splits
@@ -465,6 +466,18 @@ class IsinConverter:
         has already taken the ticker from its fund. What is left to refuse is
         the user's own file and the lookups it caches.
         """
+        if transaction.source_symbol is not None:
+            source = replace(
+                transaction,
+                symbol=transaction.source_symbol,
+                isin=transaction.source_isin,
+                source_symbol=None,
+                source_quantity=None,
+                source_isin=None,
+            )
+            self.add_from_transaction(source)
+            transaction.source_symbol = source.symbol
+
         if not transaction.symbol:
             return
 
@@ -477,6 +490,14 @@ class IsinConverter:
                 return
 
         canonical = ISIN_TICKER_ALIASES.get((isin, transaction.symbol))
+        if canonical is None and isinstance(
+            transaction, InteractiveBrokersXMLTransaction
+        ):
+            # Flex identifies each security explicitly. Preserve its original
+            # alias handling without weakening other importers' ambiguity checks.
+            known = self.transaction_symbols.get(isin) or self.data.get(isin)
+            if known and len(known) == 1:
+                canonical = next(iter(known))
         if canonical is not None:
             LOGGER.debug(
                 "ISIN %s: reporting exchange alias %s as %s",

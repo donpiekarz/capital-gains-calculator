@@ -39,6 +39,7 @@ RENAME_DAY_UNSUPPORTED_ACTIONS: Final = frozenset(
         # Restate or apportion the pool itself, so where the pool sits when
         # the row is read decides what they do.
         ActionType.STOCK_SPLIT,
+        ActionType.REORGANIZATION,
         ActionType.FEE,
         ActionType.EXCESS_REPORTED_INCOME,
         # Take a cost out of the pool, or put one in, at a figure worked out

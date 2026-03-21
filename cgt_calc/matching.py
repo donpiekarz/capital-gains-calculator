@@ -45,7 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from .calculator_state import CalculatorState
-    from .model import Isin
+    from .model import BrokerTransaction, Isin
     from .stock_split_planning import KnownSplit
     from .stock_splits import SplitTransformation
 
@@ -1160,6 +1160,59 @@ class Matcher:
         )
         if closure is not None and date_index >= self.tax_year_start_date:
             self.run.non_reporting_disposals.append(closure)
+
+    def process_reorganization(
+        self, transaction: BrokerTransaction
+    ) -> CalculationEntry:
+        """Carry the actual pooled GBP cost to the replacement security."""
+        source = transaction.source_symbol
+        quantity = transaction.source_quantity
+        destination = transaction.symbol
+        received = transaction.quantity
+        assert source is not None
+        assert quantity is not None
+        assert destination is not None
+        assert received is not None
+        position = self.run.portfolio[source]
+        if position.quantity < quantity:
+            raise CalculationError(
+                f"Cannot reorganize {quantity} units of {source}: "
+                "earlier matching left fewer units in the pool"
+            )
+        amount = _share_of_cost(quantity, position.quantity, position.amount)
+        self.run.portfolio[source] -= Position(quantity, amount)
+        if self.run.portfolio[source].quantity == 0:
+            del self.run.portfolio[source]
+        self.run.portfolio[destination] += Position(received, amount)
+        self.run.pool_eris[destination] += self.run.pool_eris.get(source, [])
+        if source not in self.run.portfolio:
+            self.run.pool_eris.pop(source, None)
+        return CalculationEntry(
+            rule_type=RuleType.REORGANIZATION,
+            quantity=quantity,
+            amount=Decimal(0),
+            fees=Decimal(0),
+            new_quantity=self.run.portfolio[destination].quantity,
+            new_pool_cost=self.run.portfolio[destination].amount,
+            allowable_cost=amount,
+            renamed_to=destination,
+        )
+
+    def _record_reorganizations(
+        self,
+        date_index: dt.date,
+        tax_year_start: dt.date,
+        calculation_log: CalculationLog,
+    ) -> None:
+        """Replay corporate exchanges before the day's replacement-share sales."""
+        for index, transaction in enumerate(
+            self.history.reorganization_list.get(date_index, [])
+        ):
+            entry = self.process_reorganization(transaction)
+            if date_index >= tax_year_start:
+                calculation_log[date_index][
+                    f"reorganization${transaction.source_symbol}->{transaction.symbol}#{index}"
+                ] = [entry]
 
     def process_rename(self, old: str, new: str) -> CalculationEntry:
         """Transfer pool from old ticker to new ticker (no disposal)."""
@@ -2398,6 +2451,9 @@ class Matcher:
                 if date_index >= tax_year_start_index:
                     calculation_log[date_index][f"spin-off${source}"] = entries
             self.record_split_reconciliations(
+                date_index, tax_year_start_index, calculation_log
+            )
+            self._record_reorganizations(
                 date_index, tax_year_start_index, calculation_log
             )
             if date_index in self.history.disposal_list:
