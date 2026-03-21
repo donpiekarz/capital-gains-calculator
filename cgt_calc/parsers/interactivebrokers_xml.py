@@ -86,6 +86,24 @@ def _element_xml(element: Element) -> str:
     return ET.tostring(element, encoding="unicode").strip()
 
 
+def _transfer_skip_reason(element: Element) -> str:
+    """Explain why an IBKR transfer row is skipped."""
+    delivering_broker = _optional_attr(element, "deliveringBroker")
+    if delivering_broker in _IGNORED_TRANSFER_BROKERS:
+        return (
+            "internal custody/currency move from "
+            f"{delivering_broker} without enough detail to map safely to taxable trades"
+        )
+
+    if not any(
+        _optional_attr(element, attr_name)
+        for attr_name in ("symbol", "isin", "date", "reportDate", "tradeDate")
+    ):
+        return "missing symbol, ISIN, and date/reportDate/tradeDate fields"
+
+    return "transfer parsing is not supported yet"
+
+
 def _trade_action_from_buy_sell(value: str, file_path: Path) -> ActionType:
     """Translate IBKR buy/sell values into internal action types."""
     if value == "BUY":
@@ -193,53 +211,11 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
             )
         )
         transfers = statement.findall("./Transfers/Transfer")
-        if transfers:
-            ignored_transfers = [
-                element
-                for element in transfers
-                if _optional_attr(element, "deliveringBroker")
-                in _IGNORED_TRANSFER_BROKERS
-            ]
-            if ignored_transfers:
-                ignored_brokers = sorted(
-                    {
-                        broker
-                        for element in ignored_transfers
-                        if (broker := _optional_attr(element, "deliveringBroker"))
-                    }
-                )
-                LOGGER.warning(
-                    "Ignoring %d Interactive Brokers XML transfer entr%s from %s "
-                    "because they appear to be internal custody/currency moves "
-                    "without enough detail to map safely to taxable trades",
-                    len(ignored_transfers),
-                    "y" if len(ignored_transfers) == 1 else "ies",
-                    ", ".join(ignored_brokers),
-                )
-            transfers = [
-                element for element in transfers if element not in ignored_transfers
-            ]
-        if transfers:
-            unidentified_transfers = [
-                element
-                for element in transfers
-                if not any(
-                    _optional_attr(element, attr_name)
-                    for attr_name in ("symbol", "isin", "date", "reportDate", "tradeDate")
-                )
-            ]
-            if unidentified_transfers:
-                failed_row = _element_xml(unidentified_transfers[0])
-                raise ParsingError(
-                    file_path,
-                    "Interactive Brokers XML transfer entries are present but "
-                    "cannot be identified because they do not include symbol, "
-                    "ISIN, or date fields. Failed row:\n"
-                    f"{failed_row}",
-                )
-            raise ParsingError(
-                file_path,
-                "Interactive Brokers XML transfer entries are not supported yet",
+        for element in transfers:
+            LOGGER.warning(
+                "Skipping Interactive Brokers XML transfer entry because %s. Row: %s",
+                _transfer_skip_reason(element),
+                _element_xml(element),
             )
 
         transactions.sort(key=_transaction_sort_key)

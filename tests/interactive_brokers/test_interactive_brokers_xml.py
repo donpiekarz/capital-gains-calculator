@@ -11,7 +11,7 @@ import pytest
 
 from cgt_calc.currency_converter import CurrencyConverter
 from cgt_calc.current_price_fetcher import CurrentPriceFetcher
-from cgt_calc.exceptions import InvalidTransactionError, ParsingError
+from cgt_calc.exceptions import InvalidTransactionError
 from cgt_calc.isin_converter import IsinConverter
 from cgt_calc.main import CapitalGainsCalculator
 from cgt_calc.model import ActionType
@@ -173,8 +173,10 @@ def test_dividend_without_pay_date_falls_back_to_report_date(tmp_path: Path) -> 
     assert transactions[1].amount == Decimal("-0.33")
 
 
-def test_transfer_rows_without_identifiers_raise_error(tmp_path: Path) -> None:
-    """IBKR XML transfer rows without symbol/date fields should fail fast."""
+def test_transfer_rows_without_identifiers_warn_and_skip(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """IBKR XML transfer rows without identifiers should warn and be skipped."""
     xml_file = tmp_path / "unidentified-transfers.xml"
     xml_file.write_text(
         """
@@ -208,19 +210,19 @@ def test_transfer_rows_without_identifiers_raise_error(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    with pytest.raises(
-        ParsingError,
-        match="transfer entries are present but cannot be identified",
-    ) as exc_info:
-        InteractiveBrokersXMLParser().load_from_file(xml_file)
-    assert '<Transfer currency="PLN"' in str(exc_info.value)
-    assert 'quantity="3900"' in str(exc_info.value)
+    with caplog.at_level(logging.WARNING):
+        transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
+
+    assert transactions == []
+    assert "Skipping Interactive Brokers XML transfer entry because missing symbol, ISIN, and date/reportDate/tradeDate fields" in caplog.text
+    assert '<Transfer currency="PLN"' in caplog.text
+    assert 'quantity="3900"' in caplog.text
 
 
 def test_interdepot_transfer_rows_are_ignored_with_warning(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """InterDepot transfers should be ignored with an explicit warning."""
+    """InterDepot transfers should be skipped with an explicit per-row warning."""
     xml_file = tmp_path / "interdepot-transfers.xml"
     xml_file.write_text(
         """
@@ -270,10 +272,57 @@ def test_interdepot_transfer_rows_are_ignored_with_warning(
         transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
 
     assert transactions == []
-    assert "Ignoring 2 Interactive Brokers XML transfer entries from InterDepot" in (
-        caplog.text
+    assert caplog.text.count("Skipping Interactive Brokers XML transfer entry because internal custody/currency move from InterDepot") == 2
+    assert 'quantity="-40"' in caplog.text
+    assert 'quantity="40"' in caplog.text
+
+
+def test_identifiable_transfer_rows_warn_and_skip(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Identifiable IBKR transfer rows should warn and be skipped without aborting."""
+    xml_file = tmp_path / "identified-transfers.xml"
+    xml_file.write_text(
+        """
+<FlexQueryResponse queryName="Trades" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement
+      accountId="U3452251"
+      fromDate="2025-01-01"
+      toDate="2025-12-31"
+      period=""
+      whenGenerated="2026-03-21;114531"
+    >
+      <Transfers>
+        <Transfer
+          currency="USD"
+          symbol="BB"
+          reportDate="2025-02-12"
+          fxRateToBase="0.80362"
+          company="BLACKBERRY LTD"
+          account="CS-847717-36"
+          accountName=""
+          deliveringBroker="5046"
+          quantity="7209.46"
+          transferPrice="0"
+          positionAmount="8929.997629"
+          positionAmountInBase="7176.68609403"
+        />
+      </Transfers>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""".strip(),
+        encoding="utf-8",
     )
-    assert "internal custody/currency moves" in caplog.text
+
+    with caplog.at_level(logging.WARNING):
+        transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
+
+    assert transactions == []
+    assert "Skipping Interactive Brokers XML transfer entry because transfer parsing is not supported yet" in caplog.text
+    assert 'symbol="BB"' in caplog.text
+    assert 'quantity="7209.46"' in caplog.text
 
 
 def test_trade_cancel_rebook_keeps_replacement_transaction(tmp_path: Path) -> None:
@@ -1001,12 +1050,6 @@ def test_real_trades_xml_smoke() -> None:
     xml_file = Path("Trades.xml")
     if not xml_file.is_file():
         pytest.skip("Local Trades.xml sample is not available in this workspace")
-
-    xml_text = xml_file.read_text(encoding="utf-8")
-    if "<Transfers>" in xml_text:
-        with pytest.raises(ParsingError, match="transfer entries"):
-            InteractiveBrokersXMLParser().load_from_file(xml_file)
-        return
 
     transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
 
