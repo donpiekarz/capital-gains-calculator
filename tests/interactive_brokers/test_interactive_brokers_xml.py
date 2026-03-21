@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+import logging
 from pathlib import Path
 
 import pytest
@@ -214,6 +215,65 @@ def test_transfer_rows_without_identifiers_raise_error(tmp_path: Path) -> None:
         InteractiveBrokersXMLParser().load_from_file(xml_file)
     assert '<Transfer currency="PLN"' in str(exc_info.value)
     assert 'quantity="3900"' in str(exc_info.value)
+
+
+def test_interdepot_transfer_rows_are_ignored_with_warning(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """InterDepot transfers should be ignored with an explicit warning."""
+    xml_file = tmp_path / "interdepot-transfers.xml"
+    xml_file.write_text(
+        """
+<FlexQueryResponse queryName="Trades" type="AF">
+  <FlexStatements count="1">
+    <FlexStatement
+      accountId="U3452251"
+      fromDate="2025-01-01"
+      toDate="2025-12-31"
+      period=""
+      whenGenerated="2026-03-21;114531"
+    >
+      <Transfers>
+        <Transfer
+          currency="CHF"
+          fxRateToBase="0.88287"
+          company="--"
+          account="U3452251"
+          accountName=""
+          deliveringBroker="InterDepot"
+          quantity="-40"
+          transferPrice="0"
+          positionAmount="-2026.44"
+          positionAmountInBase="-1789.0830828"
+        />
+        <Transfer
+          currency="EUR"
+          fxRateToBase="0.8379"
+          company="--"
+          account="U3452251"
+          accountName=""
+          deliveringBroker="InterDepot"
+          quantity="40"
+          transferPrice="0"
+          positionAmount="2204"
+          positionAmountInBase="1846.7316"
+        />
+      </Transfers>
+    </FlexStatement>
+  </FlexStatements>
+</FlexQueryResponse>
+""".strip(),
+        encoding="utf-8",
+    )
+
+    with caplog.at_level(logging.WARNING):
+        transactions = InteractiveBrokersXMLParser().load_from_file(xml_file)
+
+    assert transactions == []
+    assert "Ignoring 2 Interactive Brokers XML transfer entries from InterDepot" in (
+        caplog.text
+    )
+    assert "internal custody/currency moves" in caplog.text
 
 
 def test_trade_cancel_rebook_keeps_replacement_transaction(tmp_path: Path) -> None:

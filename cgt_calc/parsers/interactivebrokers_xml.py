@@ -30,6 +30,7 @@ _CASH_ASSET_CATEGORY = "CASH"
 _OPTION_ASSET_CATEGORY = "OPT"
 _SUPPORTED_CORPORATE_ACTION_TYPES = {"TO", "TC"}
 _CORPORATE_ACTION_GROUP_SIZE = 2
+_IGNORED_TRANSFER_BROKERS = {"InterDepot"}
 
 
 def _require_attr(element: Element, name: str, file_path: Path) -> str:
@@ -192,6 +193,32 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
             )
         )
         transfers = statement.findall("./Transfers/Transfer")
+        if transfers:
+            ignored_transfers = [
+                element
+                for element in transfers
+                if _optional_attr(element, "deliveringBroker")
+                in _IGNORED_TRANSFER_BROKERS
+            ]
+            if ignored_transfers:
+                ignored_brokers = sorted(
+                    {
+                        broker
+                        for element in ignored_transfers
+                        if (broker := _optional_attr(element, "deliveringBroker"))
+                    }
+                )
+                LOGGER.warning(
+                    "Ignoring %d Interactive Brokers XML transfer entr%s from %s "
+                    "because they appear to be internal custody/currency moves "
+                    "without enough detail to map safely to taxable trades",
+                    len(ignored_transfers),
+                    "y" if len(ignored_transfers) == 1 else "ies",
+                    ", ".join(ignored_brokers),
+                )
+            transfers = [
+                element for element in transfers if element not in ignored_transfers
+            ]
         if transfers:
             unidentified_transfers = [
                 element
