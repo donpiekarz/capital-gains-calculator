@@ -227,7 +227,6 @@ def test_output_options_refuse_a_dash(
             "interactive_brokers_xml_file",
             "interactive_brokers.xml",
         ),
-        ("--raw-file", "raw_file", "raw.csv"),
         ("--schwab-file", "schwab_file", "schwab.csv"),
         ("--schwab-award-file", "schwab_award_file", "schwab_award.csv"),
         (
@@ -256,7 +255,6 @@ def test_broker_file_arguments_accept_existing_path(
     [
         ("--freetrade-file", "freetrade_file"),
         ("--interactive-brokers-xml-file", "interactive_brokers_xml_file"),
-        ("--raw-file", "raw_file"),
         ("--schwab-file", "schwab_file"),
         ("--schwab-award-file", "schwab_award_file"),
         ("--schwab-equity-award-json", "schwab_equity_award_json"),
@@ -276,6 +274,50 @@ def test_broker_file_arguments_reject_missing_path(
     assert exc_info.value.code == 2
     args = parser.parse_args([])
     assert getattr(args, attr) is None
+
+
+def test_raw_file_argument_accepts_existing_path(tmp_path: Path) -> None:
+    """Ensure --raw-file accepts a single existing file and stores it as a list."""
+    file_path = tmp_path / "raw.csv"
+    file_path.write_text("", encoding="utf-8")
+    parser = create_parser()
+
+    args = parser.parse_args(["--raw-file", str(file_path)])
+
+    assert args.raw_file == [file_path]
+
+
+def test_raw_file_argument_accepts_multiple_existing_paths(tmp_path: Path) -> None:
+    """Ensure repeated --raw-file arguments are accumulated in order."""
+    first_path = tmp_path / "raw_1.csv"
+    second_path = tmp_path / "raw_2.csv"
+    first_path.write_text("", encoding="utf-8")
+    second_path.write_text("", encoding="utf-8")
+    parser = create_parser()
+
+    args = parser.parse_args(
+        [
+            "--raw-file",
+            str(first_path),
+            "--raw-file",
+            str(second_path),
+        ]
+    )
+
+    assert args.raw_file == [first_path, second_path]
+
+
+def test_raw_file_argument_rejects_missing_path(tmp_path: Path) -> None:
+    """Ensure --raw-file rejects missing paths."""
+    parser = create_parser()
+    missing_path = tmp_path / "does_not_exist.csv"
+
+    with pytest.raises(SystemExit) as exc_info:
+        parser.parse_args(["--raw-file", str(missing_path)])
+
+    assert exc_info.value.code == 2
+    args = parser.parse_args([])
+    assert args.raw_file is None
 
 
 @pytest.mark.parametrize(
@@ -775,7 +817,22 @@ def test_reject_duplicate_stdin_allows_a_single_option() -> None:
 
     reject_duplicate_stdin(parser, args)
 
-    assert args.raw_file == STDIN_PATH
+    assert args.raw_file == [STDIN_PATH]
+
+
+@pytest.mark.parametrize("second", ["--raw-file", "--raw"])
+def test_repeatable_raw_flags_still_read_stdin_only_once(
+    second: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Accumulating RAW paths must not allow two readers of the same stream."""
+    parser = create_parser()
+    args = parser.parse_args(["--raw-file", "-", second, "-"])
+
+    with pytest.raises(SystemExit) as exc_info:
+        reject_duplicate_stdin(parser, args)
+
+    assert exc_info.value.code == 2
+    assert "was given 2 times" in capsys.readouterr().err
 
 
 def test_schwab_award_file_help_names_both_kinds_of_export() -> None:
@@ -821,7 +878,7 @@ def test_reject_duplicate_stdin_ignores_ordinary_paths(tmp_path: Path) -> None:
 
     reject_duplicate_stdin(parser, args)
 
-    assert args.raw_file == first
+    assert args.raw_file == [first]
 
 
 def test_main_rejects_stdin_given_to_several_options(
@@ -849,7 +906,7 @@ def _options_taking_a_value() -> list[tuple[str, object]]:
         (option, action.type)
         for action in create_parser()._actions  # noqa: SLF001
         # --print-completion prints a script and exits where it stands.
-        if action.nargs != 0 and action.dest != "print_completion"
+        if action.nargs != 0 and action.dest not in {"print_completion", "raw_file"}
         for option in action.option_strings
     ]
 
@@ -944,22 +1001,17 @@ def test_the_same_value_given_twice_is_refused(
     ("first", "second"),
     [("--raw", "--raw-file"), ("--raw-file", "--raw")],
 )
-def test_an_option_and_its_old_name_are_one_option(
-    first: str, second: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_raw_option_and_its_old_name_accumulate_paths(
+    first: str, second: str, tmp_path: Path
 ) -> None:
-    """Given under both names, one of the two files would not be read."""
+    """Both RAW spellings append to the same list of paths."""
     files = [tmp_path / "transfers.csv", tmp_path / "splits.csv"]
     for file in files:
         file.write_text("", encoding="utf-8")
 
-    with pytest.raises(SystemExit) as exc_info:
-        create_parser().parse_args([first, str(files[0]), second, str(files[1])])
+    args = create_parser().parse_args([first, str(files[0]), second, str(files[1])])
 
-    assert exc_info.value.code == 2
-    assert (
-        f"error: {second} gives a second value for an option that takes one."
-        in " ".join(capsys.readouterr().err.split())
-    )
+    assert args.raw_file == files
 
 
 @pytest.mark.parametrize("option", ["--initial-prices-file", "--initial-prices"])

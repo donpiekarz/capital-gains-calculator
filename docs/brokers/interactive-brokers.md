@@ -1,7 +1,9 @@
 # Interactive Brokers (IBKR)
 
 cgt-calc reads the CSV downloaded from the **Transaction History** page in the Interactive Brokers
-Client Portal. It does not read Activity Statements, Flex Queries, PDFs or Excel files.
+Client Portal. Flex Query XML statements can also be supplied with `--interactive-brokers-xml-file`,
+as described below. The CSV importer does not read Activity Statements, Flex Query CSV files, PDFs
+or Excel files.
 
 Use an account whose base currency is GBP. The importer checks the base currency in the CSV and
 rejects other currencies. Include taxable accounts only; activity inside an ISA is outside the
@@ -53,9 +55,22 @@ The Transaction History export contains cash deposits and withdrawals, so a comp
 normally pass the balance check. Do not add `--no-balance-check` simply to bypass an error; first
 check the date range and filters as described in [Troubleshooting](#troubleshooting).
 
+## Flex Query XML
+
+Pass a downloaded Flex Query XML statement explicitly:
+
+```shell
+cgt-calc --year 2025 --interactive-brokers-xml-file Trades.xml
+```
+
+The XML reader imports trades, tier interest, dividend accruals and supported cash-free pairs of
+corporate-action rows (`TO` and `TC`). Those pairs carry the surrendered shares' pooled cost to
+their replacement security. Corporate actions with cash consideration are refused. Transfer rows are
+skipped with a warning that identifies the row; they are not imported as opening holdings.
+
 ## Supported activity
 
-The importer recognises these literal values from the CSV's `Transaction Type` column:
+The CSV importer recognises these literal values from the CSV's `Transaction Type` column:
 
 | Transaction type              | How cgt-calc handles it                                           |
 | ----------------------------- | ----------------------------------------------------------------- |
@@ -142,11 +157,11 @@ cgt-calc stops with an error.
 
 ## Known limitations
 
-- Only the transaction types listed above are mapped. Any other value stops the import with
-    `Unknown type`; do not delete the row merely to make the calculation run.
+- For CSV input, only the transaction types listed above are mapped. Any other value stops the
+    import with `Unknown type`; do not delete the row merely to make the calculation run.
 - Cash `Deposit` and `Withdrawal` rows are supported, but transfers of shares or funds between
     accounts are not. Corporate actions such as splits, mergers and spin-offs are not mapped from an
-    IBKR export either; record a split or consolidation as a RAW
+    IBKR CSV export either; record a split or consolidation as a RAW
     [`STOCK_SPLIT` row](raw.md#share-reorganisations) stating the change to your whole pooled
     holding. If the export contains the corporate-action row, it stops the import, so remove it from
     a working copy only when adding the RAW replacement.

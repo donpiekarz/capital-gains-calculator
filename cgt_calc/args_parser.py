@@ -60,7 +60,7 @@ Environment variables:
 Documentation: https://cgt-calc.uk/
 """,
     )
-    # Every option that takes a value takes one, so none may be given twice.
+    # Options take one value unless their parser explicitly accumulates paths.
     parser.register("action", None, StoreOnceAction)
 
     # Tax Year
@@ -351,15 +351,22 @@ def reject_duplicate_stdin(
     """
     # existing_file_or_stdin_type is exactly the set of options wired to a stdin
     # consumer, so the parser itself is the source of truth here.
-    options: dict[str, str] = {}
+    options: dict[str, list[str]] = {}
     for action in parser._actions:  # noqa: SLF001
         if action.type is not existing_file_or_stdin_type:
             continue
-        if getattr(args, action.dest, None) != STDIN_PATH:
+        value = getattr(args, action.dest, None)
+        count = (
+            value.count(STDIN_PATH)
+            if isinstance(value, list)
+            else int(value == STDIN_PATH)
+        )
+        if count == 0:
             continue
         # Deprecated aliases share a dest, so keep the canonical flag only.
-        options.setdefault(action.dest, action.option_strings[0])
-    given = sorted(options.values()) + ["INPUT"] * args.inputs.count(STDIN_PATH)
+        options.setdefault(action.dest, [action.option_strings[0]] * count)
+    given = sorted(flag for flags in options.values() for flag in flags)
+    given += ["INPUT"] * args.inputs.count(STDIN_PATH)
     if len(given) > 1 and len(options) == len(given):
         parser.error(
             "'-' reads from stdin and can only be given to one option, "

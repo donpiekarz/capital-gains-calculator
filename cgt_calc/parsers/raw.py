@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import datetime as dt
 from decimal import Decimal
@@ -10,6 +11,9 @@ import io
 import logging
 from typing import TYPE_CHECKING, ClassVar, Final, TextIO, overload, override
 
+import shtab
+
+from cgt_calc.args_validators import existing_file_or_stdin_type, set_completer
 from cgt_calc.const import LSE_MARKET, US_MARKET
 from cgt_calc.csv_columns import CsvColumns
 from cgt_calc.exceptions import ParsingError, UnexpectedColumnCountError
@@ -28,6 +32,40 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 LOGGER = logging.getLogger(__name__)
+
+
+class _AppendRawFileAction(argparse.Action):
+    """Accumulate RAW paths, including values given through the old flag."""
+
+    @override
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        """Keep every value instead of replacing an earlier RAW path."""
+        current = getattr(namespace, self.dest, None)
+        setattr(namespace, self.dest, [*(current or []), values])
+
+
+class _AppendDeprecatedRawFileAction(_AppendRawFileAction):
+    """Warn for --raw while sharing the canonical option's path list."""
+
+    @override
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
+    ) -> None:
+        """Record the deprecated option's value and explain its replacement."""
+        LOGGER.warning(
+            "Option '%s' is deprecated; use '--raw-file' instead.", option_string
+        )
+        super().__call__(parser, namespace, values, option_string)
 
 
 class RawColumn(StrEnum):
@@ -534,6 +572,47 @@ class RawParser(BaseSingleFileParser[RawTransaction]):
         "events added by hand"
     )
     deprecated_flags: ClassVar[list[str]] = ["--raw"]
+
+    @classmethod
+    @override
+    def register_arguments(cls, arg_group: argparse._ArgumentGroup) -> None:
+        """Register repeatable RAW paths with the shared stdin and completion support."""
+        set_completer(
+            arg_group.add_argument(
+                f"--{cls.full_arg}",
+                type=existing_file_or_stdin_type,
+                action=_AppendRawFileAction,
+                default=None,
+                metavar="PATH",
+                help=f"{cls.argument_help}; repeat to merge multiple files",
+            ),
+            shtab.FILE,
+        )
+        for flag in cls.deprecated_flags:
+            arg_group.add_argument(
+                flag,
+                action=_AppendDeprecatedRawFileAction,
+                dest=cls.full_arg.replace("-", "_"),
+                type=existing_file_or_stdin_type,
+                help=argparse.SUPPRESS,
+            )
+
+    @classmethod
+    @override
+    def given_options(cls, args: argparse.Namespace) -> list[tuple[str, Path]]:
+        """Expose every RAW path to shared duplicate-input checks."""
+        return [(f"--{cls.full_arg}", path) for path in args.raw_file or []]
+
+    @classmethod
+    @override
+    def load_from_args(cls, args: argparse.Namespace) -> list[BrokerTransaction]:
+        """Read each RAW path and retain the shared loader's source tracking."""
+        transactions: list[BrokerTransaction] = []
+        for path in args.raw_file or []:
+            transactions += cls.load_from_file(path)
+        for plain in cls.plain_inputs(args):
+            transactions += cls.load_plain(plain)
+        return transactions
 
     @classmethod
     @override

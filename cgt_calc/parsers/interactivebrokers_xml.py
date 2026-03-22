@@ -6,12 +6,12 @@ from collections import defaultdict
 import datetime
 from decimal import Decimal, InvalidOperation
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from defusedxml import ElementTree as ET
 
 from cgt_calc.exceptions import ParsingError
-from cgt_calc.model import ActionType, BrokerTransaction
+from cgt_calc.model import ActionType, BrokerTransaction, CurrencyCode, Isin
 
 from .base_parsers import BaseSingleFileParser
 
@@ -45,6 +45,17 @@ def _optional_attr(element: Element, name: str) -> str | None:
     """Return optional XML attribute as None when empty."""
     value = element.attrib.get(name, "")
     return value or None
+
+
+def _isin(element: Element, file_path: Path) -> Isin | None:
+    """Validate an exported security identifier with its input-file context."""
+    value = _optional_attr(element, "isin")
+    if value is None:
+        return None
+    try:
+        return Isin(value)
+    except ValueError as err:
+        raise ParsingError(file_path, str(err)) from err
 
 
 def _parse_date(
@@ -159,7 +170,7 @@ class InteractiveBrokersXMLTransaction(BrokerTransaction):
     """A Flex row whose ISIN identifies its exported ticker aliases."""
 
 
-class InteractiveBrokersXMLParser(BaseSingleFileParser):
+class InteractiveBrokersXMLParser(BaseSingleFileParser[BrokerTransaction]):
     """Parser for Interactive Brokers Flex XML statements."""
 
     arg_name = "interactive-brokers-xml"
@@ -167,11 +178,13 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
     format_name = "XML"
 
     @classmethod
-    def recognise(cls, text: str, file_path: Path) -> list[str]:  # noqa: ARG003
+    @override
+    def recognise(cls, text: str, file_path: Path) -> list[str]:
         """Recognise a Flex statement without treating other XML as IBKR data."""
         return [cls.arg_name] if "<FlexQueryResponse" in text else []
 
     @classmethod
+    @override
     def read_transactions(
         cls, file: TextIO, file_path: Path
     ) -> list[BrokerTransaction]:
@@ -181,7 +194,9 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
         except ET.ParseError as err:
             raise ParsingError(file_path, f"Invalid XML: {err}") from err
 
-        statement = root.find("./FlexStatements/FlexStatement")
+        statement = (
+            root.find("./FlexStatements/FlexStatement") if root is not None else None
+        )
         if statement is None:
             raise ParsingError(
                 file_path,
@@ -379,12 +394,14 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
             price=None,
             fees=Decimal(0),
             amount=None,
-            currency=_require_attr(destination_row, "currency", file_path),
+            currency=CurrencyCode(
+                _require_attr(destination_row, "currency", file_path)
+            ),
             broker="Interactive Brokers",
-            isin=_optional_attr(destination_row, "isin"),
+            isin=_isin(destination_row, file_path),
             source_symbol=_normalized_symbol(_optional_attr(source_row, "symbol")),
             source_quantity=source_quantity,
-            source_isin=_optional_attr(source_row, "isin"),
+            source_isin=_isin(source_row, file_path),
         )
 
     @staticmethod
@@ -470,9 +487,9 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                 element,
                 "netCash",
             ),
-            currency=_require_attr(element, "currency", file_path),
+            currency=CurrencyCode(_require_attr(element, "currency", file_path)),
             broker="Interactive Brokers",
-            isin=_optional_attr(element, "isin"),
+            isin=_isin(element, file_path),
             broker_cost=broker_cost,
         )
 
@@ -508,7 +525,9 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                     price=None,
                     fees=Decimal(0),
                     amount=amount,
-                    currency=_require_attr(element, "currency", file_path),
+                    currency=CurrencyCode(
+                        _require_attr(element, "currency", file_path)
+                    ),
                     broker="Interactive Brokers",
                 )
             )
@@ -539,24 +558,30 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
             pay_date = _dividend_date(first, file_path)
             symbol = _normalized_symbol(_optional_attr(first, "symbol"))
             gross_amount = sum(
-                _parse_decimal(
-                    _require_attr(element, "grossAmount", file_path),
-                    file_path,
-                    element,
-                    "grossAmount",
-                )
-                for element in posting_rows
+                (
+                    _parse_decimal(
+                        _require_attr(element, "grossAmount", file_path),
+                        file_path,
+                        element,
+                        "grossAmount",
+                    )
+                    for element in posting_rows
+                ),
+                Decimal(0),
             )
             tax_amount = sum(
-                _parse_decimal(
-                    _require_attr(element, "tax", file_path),
-                    file_path,
-                    element,
-                    "tax",
-                )
-                for element in posting_rows
+                (
+                    _parse_decimal(
+                        _require_attr(element, "tax", file_path),
+                        file_path,
+                        element,
+                        "tax",
+                    )
+                    for element in posting_rows
+                ),
+                Decimal(0),
             )
-            currency = _require_attr(first, "currency", file_path)
+            currency = CurrencyCode(_require_attr(first, "currency", file_path))
             description = _require_attr(first, "description", file_path)
 
             if gross_amount != 0:
@@ -572,7 +597,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                         amount=gross_amount,
                         currency=currency,
                         broker="Interactive Brokers",
-                        isin=_optional_attr(first, "isin"),
+                        isin=_isin(first, file_path),
                     )
                 )
             if tax_amount != 0:
@@ -588,7 +613,7 @@ class InteractiveBrokersXMLParser(BaseSingleFileParser):
                         amount=-tax_amount,
                         currency=currency,
                         broker="Interactive Brokers",
-                        isin=_optional_attr(first, "isin"),
+                        isin=_isin(first, file_path),
                     )
                 )
 

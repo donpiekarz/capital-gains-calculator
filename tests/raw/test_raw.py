@@ -13,6 +13,7 @@ import sys
 
 import pytest
 
+from cgt_calc.args_parser import create_parser
 from cgt_calc.args_validators import STDIN_PATH
 from cgt_calc.exceptions import InvalidTransactionError, ParsingError
 from cgt_calc.logging import force_utf8_stdio
@@ -672,7 +673,8 @@ _WRONG_COLUMNS = (
                 problems="Unknown columns: 'description', 'amount', 'isin', "
                 "'foreign_fees', 'ambiguous_quantity', 'option_contract', "
                 "'written_option_tax', 'capital_adjustments', "
-                "'affects_cash_balance', 'source'.",
+                "'affects_cash_balance', 'source_symbol', 'source_quantity', "
+                "'source_isin', 'broker_cost', 'source'.",
                 header=f"{_SEVEN},broker,market,to_symbol,to_quantity,fee_symbol,"
                 "fee_quantity",
             ),
@@ -1639,3 +1641,38 @@ def test_a_purchase_from_another_input_is_not_read_as_lower_down(
         "Tried to sell 15 AAA on 2024-05-01, but the holding is 10. "
         f"{_usual_advice(tmp_path / 'raw.csv')}"
     )
+
+
+def test_load_from_args_merges_multiple_raw_files(tmp_path: Path) -> None:
+    """Load and merge transactions from repeated --raw-file arguments."""
+    first_file = tmp_path / "raw_1.csv"
+    second_file = tmp_path / "raw_2.csv"
+
+    _write_csv(
+        first_file,
+        [
+            COLUMNS,
+            ["2024-01-02", "BUY", "AAA", "1", "10.00", "0.10", "USD"],
+        ],
+    )
+    _write_csv(
+        second_file,
+        [
+            COLUMNS,
+            ["2024-01-03", "SELL", "BBB", "2", "20.00", "0.20", "USD"],
+        ],
+    )
+
+    parser = create_parser()
+    args = parser.parse_args(
+        [
+            "--raw-file",
+            str(first_file),
+            "--raw-file",
+            str(second_file),
+        ]
+    )
+
+    transactions = RawParser.load_from_args(args)
+
+    assert [transaction.symbol for transaction in transactions] == ["AAA", "BBB"]

@@ -173,6 +173,10 @@ def test_header_is_the_reviewed_schema() -> None:
         "to_quantity",
         "fee_symbol",
         "fee_quantity",
+        "source_symbol",
+        "source_quantity",
+        "source_isin",
+        "broker_cost",
         "source",
     )
 
@@ -184,6 +188,25 @@ def test_only_calculation_quantity_is_left_out() -> None:
     assert set(DUMP_FIELDS) == model_fields - {"calculation_quantity"}
     assert DUMP_FIELDS[-1] == "source"
     assert len(set(DUMP_FIELDS)) == len(DUMP_FIELDS)
+
+
+def test_reorganization_source_and_broker_basis_are_exported() -> None:
+    """The diagnostic export retains both sides and the broker's stated basis."""
+    transaction = dataclasses.replace(
+        _minimal(action=ActionType.REORGANIZATION),
+        source_symbol="OLD",
+        source_quantity=Decimal("2.50"),
+        source_isin=Isin("US0378331005"),
+        broker_cost=Decimal("123.45"),
+    )
+
+    (row,) = _read_rows(_dump_to_string([transaction]))
+
+    assert row["action"] == "REORGANIZATION"
+    assert row["source_symbol"] == "OLD"
+    assert row["source_quantity"] == "2.50"
+    assert row["source_isin"] == "US0378331005"
+    assert row["broker_cost"] == "123.45"
 
 
 def test_empty_history_writes_the_header_alone(

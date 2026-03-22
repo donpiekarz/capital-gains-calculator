@@ -7,6 +7,12 @@ partner, a gift you made or received, an inheritance, or income an accumulation 
 with [Transfers, gifts and fund income](../transfers-gifts-and-fund-income.md). For cryptoassets,
 start with [Cryptoassets](#cryptoassets).
 
+You can combine several RAW files by repeating `--raw-file`:
+
+```shell
+cgt-calc --year 2025 --raw-file manual_transactions.csv --raw-file additional_transactions.csv
+```
+
 ## Create the CSV
 
 Start the file with this header line:

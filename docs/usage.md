@@ -272,6 +272,11 @@ Charles Schwab row. It is empty otherwise. `to_symbol` and `to_quantity` are set
 [Exchange one asset for another](brokers/raw.md#exchange-one-asset-for-another) and
 [Pay with an asset](brokers/raw.md#pay-with-an-asset).
 
+On a cash-free corporate exchange, `source_symbol`, `source_quantity` and `source_isin` describe the
+surrendered security; `symbol`, `quantity` and `isin` describe its replacement. `broker_cost` is a
+broker-reported disposal basis used in diagnostics. It does not replace the calculator's pooled GBP
+cost or supply an opening acquisition missing from the history.
+
 Columns holding several named values, such as `foreign_fees` and `source`, use JSON to keep them in
 one cell: `{"EUR":"2.50"}` is a fee of 2.50 euros. Outside JSON, unset values and empty text both
 appear as empty cells.
