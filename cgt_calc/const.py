@@ -294,6 +294,8 @@ ISIN_TICKER_ALIASES: Final[dict[tuple[Isin, str], str]] = {
     (Isin("US5398301094"), "LOM"): "LMT",
     (Isin("IE00B5BMR087"), "CSPX"): "CSP1",
     (Isin("IE00B5BMR087"), "SXR8"): "CSP1",
+    (Isin("IE00BP3QZJ36"), "IFRE"): "ISFR",
+    (Isin("IE00BP3QZJ36"), "IS3U"): "ISFR",
     (Isin("IE00B3XXRP09"), "VUSD"): "VUSA",
     (Isin("IE00B4ND3602"), "IGLN"): "SGLN",
     (Isin("IE00BFNM3P36"), "SAEM"): "SEGM",  # codespell:ignore saem
